@@ -259,7 +259,7 @@ fn a_spotify_link_goes_through_the_resolver() {
     let mut rt = runtime(fixtures::spotify);
     assert!(rt.find("resolver").is_some(), "the route names Odesli");
     tap(&mut rt, "download");
-    assert_eq!(rt.state.jobs.last().map(|j| j.extension.manifest.id.as_str()), Some("odesli"));
+    assert_eq!(rt.state.jobs.last().map(|j| j.source.id()), Some("odesli"));
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn with_two_resolvers_the_composer_lets_you_pick_one() {
     tap(&mut rt, "resolver-pick/segment1");
     assert_eq!(rt.state.settings.preferred.get(crate::app::RESOLVER_KEY).map(String::as_str), Some("squigly"));
     tap(&mut rt, "download");
-    assert_eq!(rt.state.jobs.last().map(|j| j.extension.manifest.id.as_str()), Some("squigly"));
+    assert_eq!(rt.state.jobs.last().map(|j| j.source.id()), Some("squigly"));
 }
 
 #[test]

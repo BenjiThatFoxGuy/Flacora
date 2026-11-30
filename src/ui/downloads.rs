@@ -107,7 +107,8 @@ fn composer(s: &App, k: &Kit) -> El {
         }).key("downloads-clear-links");
         field = field.trailing(accessories.child(clear));
     }
-    let can_add = s.importing == 0 && (collection || s.selected().is_some() || s.resolver().is_some() || links.len() > 1);
+    let can_add = s.importing == 0 && (collection || s.selected().is_some() || s.resolver().is_some()
+        || links.len() > 1 || links.first().is_some_and(|url| s.builtin_for(url).is_some()));
     let (label, glyph) = if collection {
         ("Browse".to_owned(), &icons::SEARCH)
     } else if links.len() > 1 {
@@ -214,6 +215,9 @@ fn route(s: &App, k: &Kit) -> El {
             .child(text("finds it on a service you can download from").font(k.ty.small).color(k.c.text_muted).wrap().shrink());
     }
     let Some(selected) = s.selected() else {
+        if let Some(provider) = pasted_links(s).first().and_then(|url| s.builtin_for(url)) {
+            return line.child(muted("Using")).child(badge(k, provider.name()).key("builtin"));
+        }
         return line
             .child(icon(&icons::TRIANGLE_ALERT, 15.0).color(k.c.warning.fg))
             .child(text(format!("No installed extension handles {host}")).font(k.ty.small_medium).color(k.c.warning.fg).wrap().shrink())
@@ -399,8 +403,8 @@ fn job_card(s: &App, k: &Kit, job: &Job) -> El {
     if let Some((_, from)) = &job.resolved {
         meta = meta.child(service_chip(k, *from, "Link")).child(icon(&icons::ARROW_RIGHT, 12.0).color(k.c.icon_faint));
     }
-    if job.lookup_file.is_some() {
-        let manifest = &job.extension.manifest;
+    if job.lookup_file.is_some() && let Some(extension) = job.source.extension() {
+        let manifest = &extension.manifest;
         let url = crate::extensions::site_url(&manifest.description);
         let label = if manifest.can_write_tags() { "Tag Audio" } else { manifest.kind.label() };
         meta = meta.child(widgets::badge(k, label));
@@ -426,8 +430,8 @@ fn job_card(s: &App, k: &Kit, job: &Job) -> El {
     } else {
         meta = meta.child(service_chip(k, job.service, "Link"));
         let by = match &job.resolved {
-            Some((resolver, _)) => format!("{resolver} · {}", job.extension.manifest.name),
-            None => job.extension.manifest.name.clone(),
+            Some((resolver, _)) => format!("{resolver} · {}", job.source.name()),
+            None => job.source.name().to_owned(),
         };
         meta = meta.child(text(by).font(k.ty.text_xsmall).color(k.c.text_faint).truncate());
     }
@@ -461,10 +465,10 @@ fn job_card(s: &App, k: &Kit, job: &Job) -> El {
         body = body.child(choices(s, k, job));
     }
     if let Status::Failed(reason) = &job.status {
-        let title = match job.extension.manifest.kind {
+        let title = match job.source.kind() {
             crate::extensions::Kind::Downloader => "Download Failed",
             crate::extensions::Kind::Resolver => "Link Resolution Failed",
-            _ if job.extension.manifest.can_write_tags() => "Tagging Failed",
+            _ if job.source.can_write_tags() => "Tagging Failed",
             _ => "Lookup Failed",
         };
         let retry = widgets::button(k, &format!("retry-{id}"), "Try Again", Some(&icons::REFRESH_CW),
@@ -507,7 +511,7 @@ fn download_progress(k: &Kit, job: &Job) -> El {
 /// One button per service the resolver found.
 fn choices(s: &App, k: &Kit, job: &Job) -> El {
     let id = job.id;
-    let resolver = job.extension.manifest.name.clone();
+    let resolver = job.source.name().to_owned();
     let mut buttons = row().key(format!("choices-{id}")).gap(8.0).center_y().flex_wrap();
     for (i, choice) in job.choices.iter().enumerate() {
         let label = format!("{} via {}", choice.service.name, choice.downloader_name);
@@ -568,7 +572,7 @@ fn status(k: &Kit, job: &Job) -> El {
         Status::Queued => (&icons::CLOCK, "Waiting", None),
         Status::Choosing => (&icons::CHEVRONS_UP_DOWN, "Choose a Service", Some(k.c.info)),
         Status::Running => return row().gap(6.0).center_y().child(Spinner::new().size(14.0).build(k)),
-        Status::Done if job.extension.manifest.can_write_tags() => (&icons::CIRCLE_CHECK, "Tagged", Some(k.c.success)),
+        Status::Done if job.source.can_write_tags() => (&icons::CIRCLE_CHECK, "Tagged", Some(k.c.success)),
         Status::Done => (&icons::CIRCLE_CHECK, "Saved", Some(k.c.success)),
         Status::Failed(_) => (&icons::CIRCLE_X, "Failed", Some(k.c.danger)),
         Status::Cancelled => (&icons::CIRCLE_X, "Cancelled", None),
@@ -583,7 +587,7 @@ fn actions(k: &Kit, job: &Job) -> El {
         Status::Done => {
             if let Some(file) = job.main_file() {
                 let (play, reveal) = (file.to_owned(), file.to_owned());
-                let (glyph, label) = if job.lookup_file.is_some() && !job.extension.manifest.can_write_tags() {
+                let (glyph, label) = if job.lookup_file.is_some() && !job.source.can_write_tags() {
                     (&icons::SQUARE_ARROW_UP_RIGHT, "Open File")
                 } else {
                     (&icons::PLAY, "Play")

@@ -15,7 +15,7 @@
 #### [Troubleshooting](TROUBLESHOOTING.md)
 
 #### Disclaimer
-<sup>Flacora is an independent open-source project. Service names and logos identify compatible music services and belong to their respective owners. Downloads require separately installed extensions. Use Flacora only for content you have permission to download, and follow the applicable laws and service terms.</sup>
+<sup>Flacora is an independent open-source project. Service names and logos identify compatible music services and belong to their respective owners. Most services require separately installed extensions. Use Flacora only for content you have permission to download, and follow the applicable laws and service terms.</sup>
 
 ---
 
@@ -31,4 +31,18 @@ docker compose up -d
 
 Then open <http://localhost:8080>. The image is published to
 `ghcr.io/benjithatfoxguy/flacora`.
+
+## Built-in SoundCloud downloads
+
+Paste an individual SoundCloud track URL or an `on.soundcloud.com` share link
+into Downloads. An available matching downloader or link resolver extension
+still takes priority. Profiles and playlists are not handled by the built-in
+downloader.
+
+For a native installation, put the standalone yt-dlp binary for your platform,
+FFmpeg and ffprobe on `PATH`. If you install yt-dlp with pip, use
+`yt-dlp[default]` so Mutagen is available to embed Opus artwork. Flacora saves the best
+available full audio rather than converting lossy streams to FLAC. It embeds
+artwork and song tags where available, retains source tags such as album, and
+uses the usual output folder and naming settings.
 

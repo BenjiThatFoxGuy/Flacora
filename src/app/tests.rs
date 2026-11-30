@@ -19,13 +19,57 @@ fn a_tidal_link_offers_every_installed_tidal_extension() {
 }
 
 #[test]
+fn soundcloud_falls_back_to_the_builtin_only_without_a_plugin_route() {
+    const URL: &str = "https://soundcloud.com/artist/song";
+    let mut app = fixtures::app();
+    app.installed.clear();
+    app.url = TextEdit::new(URL);
+    app.enqueue();
+    assert_eq!(app.jobs[0].source.id(), "builtin:soundcloud");
+    assert_eq!(app.jobs[0].service.map(|s| s.key), Some("soundcloud"));
+    assert!(app.installed.is_empty());
+
+    let mut resolver = fixtures::installed("odesli");
+    resolver.manifest.hosts = vec!["soundcloud.com".into()];
+    app.installed.push(resolver);
+    app.url = TextEdit::new(URL);
+    app.enqueue();
+    assert_eq!(app.jobs[1].source.id(), "odesli");
+
+    let mut downloader = fixtures::installed("odskyler");
+    downloader.manifest.hosts = vec!["soundcloud.com".into()];
+    app.installed.push(downloader);
+    let mut alternative = fixtures::installed("flacdownloader");
+    alternative.manifest.hosts = vec!["soundcloud.com".into()];
+    app.installed.push(alternative);
+    app.settings.preferred.insert("m.soundcloud.com".into(), "odskyler".into());
+    app.url = TextEdit::new("https://m.soundcloud.com/artist/song");
+    app.enqueue();
+    assert_eq!(app.jobs[2].source.id(), "odskyler", "existing host-specific preferences keep working");
+}
+
+#[test]
+fn builtin_soundcloud_routes_only_to_tracks_and_share_links() {
+    let mut app = fixtures::app();
+    app.installed.clear();
+    for url in ["https://on.soundcloud.com/abc123", "https://m.soundcloud.com/artist/song?si=x"] {
+        assert!(app.builtin_for(url).is_some(), "{url}");
+    }
+    for url in ["https://soundcloud.com/artist", "https://soundcloud.com/artist/sets/album",
+        "https://soundcloud.com/artist/likes", "https://soundcloud.com.example.org/artist/song",
+        "https://soundcloud.com:1234/artist/song", "https://example.org/artist/song"] {
+        assert!(app.builtin_for(url).is_none(), "{url}");
+    }
+}
+
+#[test]
 fn several_links_queue_in_order_and_unhandled_ones_are_reported() {
     let mut app = fixtures::app();
     app.url = TextEdit::new(
         "https://tidal.com/track/1\nhttps://music.amazon.com/tracks/B0FD256Q8F https://open.spotify.com/track/x https://example.org/a",
     );
     app.enqueue();
-    let queued: Vec<_> = app.jobs.iter().map(|j| (j.extension.manifest.id.as_str(), j.status.clone())).collect();
+    let queued: Vec<_> = app.jobs.iter().map(|j| (j.source.id(), j.status.clone())).collect();
     assert_eq!(queued, [("flacdownloader", Status::Queued), ("cyan-dl", Status::Queued), ("odesli", Status::Queued)]);
     assert_eq!(app.notice.as_ref().map(|note| note.message.as_str()), Some("No installed extension handles example.org."));
     assert!(app.url.text.is_empty(), "the box clears once links are queued");
@@ -54,7 +98,7 @@ fn a_resolved_link_waits_for_the_user_to_choose_a_service() {
     app.choose(id, 3);
     let job = &app.jobs[0];
     assert_eq!(job.status, Status::Queued, "handed to the chosen downloader");
-    assert_eq!(job.extension.manifest.id, "monochrome");
+    assert_eq!(job.source.id(), "monochrome");
     assert_eq!(job.url, "https://tracks.monochrome.st/track/194491342917730304");
     assert_eq!(job.service.map(|s| s.key), Some("monochrome"));
     assert!(job.choices.is_empty());
@@ -91,7 +135,7 @@ fn a_batch_choice_waits_until_extension_installation_finishes() {
     assert_eq!(app.jobs[0].status, Status::Choosing);
     app.apply(Msg::Imported("odesli.fext".into(), Ok(Box::new(fixtures::installed("odesli")))));
     assert_eq!(app.jobs[0].status, Status::Queued);
-    assert_eq!(app.jobs[0].extension.manifest.id, "flacdownloader");
+    assert_eq!(app.jobs[0].source.id(), "flacdownloader");
 }
 
 #[test]
@@ -356,7 +400,7 @@ fn completed_downloads_can_queue_a_matching_web_tagger() {
         assert_eq!(app.jobs[0].status, Status::Done);
         assert_eq!(app.history[0].main_file(), Some(saved.as_str()));
         if expected {
-            assert_eq!(app.jobs[1].extension.manifest.id, "tidal-web");
+            assert_eq!(app.jobs[1].source.id(), "tidal-web");
             assert_eq!(app.jobs[1].lookup_file.as_ref(), Some(&file));
             assert_eq!(app.jobs[1].url, app.jobs[0].url);
             let tag_id = app.jobs[1].id;

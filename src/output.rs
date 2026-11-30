@@ -63,7 +63,7 @@ impl Folders {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TrackNames {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -75,12 +75,7 @@ impl Layout {
         if self == Self::default() {
             return Ok(None);
         }
-        let output = std::path::absolute(output)?;
-        fs::create_dir_all(&output)?;
-        tempfile::Builder::new()
-            .prefix(".flacora-")
-            .tempdir_in(output)
-            .map(Some)
+        stage_download(output).map(Some)
     }
 
     pub fn place(
@@ -134,17 +129,19 @@ impl Layout {
                 path.extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
             })
+            .or_else(|| sources.iter().find(|path| path.to_str().is_some_and(crate::library::is_audio_file)))
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "The extension did not report a saved FLAC file",
+                    "The downloader did not report a saved audio file",
                 )
             })?;
         let original = main
             .file_stem()
             .and_then(|value| value.to_str())
             .unwrap_or("Track");
-        let tags = metaflac::Tag::read_from_path(main).ok();
+        let tags = main.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("flac"))
+            .then(|| metaflac::Tag::read_from_path(main).ok()).flatten();
         let tag = |key| {
             tags.as_ref()?
                 .get_vorbis(key)?
@@ -216,6 +213,13 @@ impl Layout {
         }
         Ok(published)
     }
+}
+
+/// A per-job folder on the output filesystem. Dropping it removes partial files.
+pub(crate) fn stage_download(output: &Path) -> io::Result<TempDir> {
+    let output = std::path::absolute(output)?;
+    fs::create_dir_all(&output)?;
+    tempfile::Builder::new().prefix(".flacora-").tempdir_in(output)
 }
 
 fn subfolder(parent: &Path, name: &str, base: &Path) -> io::Result<PathBuf> {
@@ -391,6 +395,18 @@ mod tests {
             fs::read(destination.join("Golden (2).lrc")).unwrap(),
             b"existing lyrics"
         );
+    }
+
+    #[test]
+    fn organizes_native_m4a_using_the_reported_track_names() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout { filename: Filename::ArtistTitle, folders: Folders::Artist };
+        let stage = layout.staging(root.path()).unwrap().unwrap();
+        fs::write(stage.path().join("stream.m4a"), b"audio bytes").unwrap();
+        let names = TrackNames { title: Some("Song".into()), artist: Some("Artist".into()), album: None };
+        let saved = layout.place(stage, root.path(), &["stream.m4a".into()], names).unwrap();
+        assert_eq!(Path::new(&saved[0]), root.path().join("Artist/Artist - Song.m4a"));
+        assert_eq!(fs::read(&saved[0]).unwrap(), b"audio bytes");
     }
 
     #[test]

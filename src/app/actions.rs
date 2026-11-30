@@ -4,7 +4,7 @@ use super::{App, LibrarySort, Msg, RESOLVER_KEY, SaveState, UndoAction};
 use crate::{
     extensions::{self, Kind},
     library::{self, Entry},
-    package_picker, runner,
+    package_picker, runner, ytdlp,
     services::{self, Service},
     store::{self, ExtensionStatus, Installed, Theme, ThemePreset},
 };
@@ -123,6 +123,13 @@ impl App {
 
     pub fn selected(&self) -> Option<&Installed> {
         self.selected_for(&self.host()?)
+    }
+
+    /// Native providers are a fallback, never a plugin candidate or preference.
+    pub(crate) fn builtin_for(&self, input: &str) -> Option<ytdlp::Provider> {
+        let host = extensions::url_host(input)?;
+        let (provider, _) = crate::jobs::builtin_link(&reqwest::Url::parse(input).ok()?)?;
+        (self.selected_for(&host).is_none() && self.resolver_for(&host).is_none()).then_some(provider)
     }
 
     pub fn pick_index(&self, extension: &str, option: &extensions::ExtOption) -> usize {
@@ -313,7 +320,8 @@ impl App {
         let mut in_use = self.removing.clone();
         in_use.extend(self.installed.iter().filter(|i| self.status_command_running(i)).map(|i| i.manifest.id.clone()));
         in_use.extend(self.catalog.active_extension().map(str::to_owned));
-        in_use.extend(self.jobs.iter().filter(|j| !j.is_finished()).map(|j| j.extension.manifest.id.clone()));
+        in_use.extend(self.jobs.iter().filter(|j| !j.is_finished())
+            .filter_map(|j| j.source.extension().map(|ext| ext.manifest.id.clone())));
         let paths = self.paths.clone();
         self.background(move || {
             let result = store::install_file(&paths, &file, |id| !in_use.contains(id)).map(Box::new);
@@ -337,7 +345,7 @@ impl App {
 
     pub fn running_extension(&self, id: &str) -> bool {
         self.catalog.running_extension(id)
-            || self.jobs.iter().any(|j| j.extension.manifest.id == id && !j.is_finished())
+            || self.jobs.iter().any(|j| j.source.id() == id && !j.is_finished())
     }
 
     // ------------------------------------------------------------ library

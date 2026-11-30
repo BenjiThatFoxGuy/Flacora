@@ -169,7 +169,7 @@ fn the_library_queues_the_chosen_lookup_and_keeps_one_history_entry_per_track() 
     tap(&mut rt, "lookup-0-musixmatch");
     assert_eq!(rt.state.page, Page::Downloads);
     let job = &mut rt.state.jobs[0];
-    assert_eq!(job.extension.manifest.id, "musixmatch");
+    assert_eq!(job.source.id(), "musixmatch");
     assert_eq!(job.status, Status::Queued);
     assert!(job.lookup_file.as_ref().is_some_and(|p| p.extension().is_some_and(|ext| ext == "flac")));
     let id = job.id;
@@ -192,7 +192,7 @@ fn a_catalog_lookup_receives_the_library_source_url() {
     tap(&mut rt, "lookup-0");
     tap(&mut rt, "lookup-0-tidal-web");
     let [job] = rt.state.jobs.as_slice() else { panic!("expected one metadata lookup") };
-    assert_eq!(job.extension.manifest.id, "tidal-web");
+    assert_eq!(job.source.id(), "tidal-web");
     assert_eq!(job.url, rt.state.history[0].url);
     assert!(job.lookup_file.is_some());
 }
@@ -227,7 +227,7 @@ fn one_service_choice_routes_a_fifty_track_catalog_batch() {
     assert_eq!(fallback.status, Status::Choosing);
     assert_eq!(fallback.choices.len(), 1);
     assert_eq!(fallback.choices[0].service.key, "amazon");
-    assert!(queued.iter().all(|job| job.status == Status::Queued && job.extension.manifest.id == "odskyler"
+    assert!(queued.iter().all(|job| job.status == Status::Queued && job.source.id() == "odskyler"
         && job.service.is_some_and(|service| service.key == "tidal")));
     rt.invalidate();
     rt.frame(1.0 / 60.0);

@@ -10,6 +10,7 @@ use crate::{
     extensions,
     jobs::Job,
     library::{self, Entry},
+    output::TrackNames,
     runner::JobEvent,
     services,
     store::{self, ExtensionStatus, Installed, Paths, Settings, Theme, Tools},
@@ -91,7 +92,7 @@ pub enum Msg {
     Catalog(u64, JobEvent),
     CatalogExpand(u64, JobEvent),
     CatalogArtwork(String, Option<Vec<u8>>),
-    DownloadPlaced(u64, Result<Vec<String>, String>),
+    DownloadPlaced(u64, Result<Vec<String>, String>, Option<TrackNames>),
     JobValidated(u64, Result<Vec<String>, String>),
     TagsWritten(u64, Result<library::TaggedTrack, String>),
     /// Cover art for a job: the cached file and its bytes.
@@ -439,7 +440,7 @@ impl App {
                 self.pump_expansion();
             }
             Msg::CatalogArtwork(url, bytes) => self.catalog_artwork_loaded(url, bytes),
-            Msg::DownloadPlaced(id, result) => self.download_placed(id, result),
+            Msg::DownloadPlaced(id, result, names) => self.download_placed(id, result, names),
             Msg::JobValidated(id, result) => self.job_validated(id, result),
             Msg::TagsWritten(id, result) => self.tags_written(id, result),
             Msg::JobCover(id, path, bytes) => self.job_cover(id, path, bytes),
@@ -545,7 +546,8 @@ impl App {
         if self.link.is_none() || self.importing > 0 {
             return;
         }
-        let mut browser_busy = self.jobs.iter().any(|j| j.is_running() && j.extension.manifest.browser)
+        let mut browser_busy = self.jobs.iter().any(|j| j.is_running()
+            && j.source.extension().is_some_and(|ext| ext.manifest.browser))
             || self.installed.iter().any(|i| {
                 i.manifest.browser && !i.manifest.status.is_empty() && self.checking.contains_key(&i.manifest.id)
             });

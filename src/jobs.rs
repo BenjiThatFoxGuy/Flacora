@@ -5,11 +5,12 @@ use crate::{
     app::{App, Msg, Page},
     extensions::{self, Fill, Kind},
     library::{self, Entry},
-    output::{Layout, TrackNames},
+    output::{self, Layout, TrackNames},
     protocol::{self, Event},
     runner::{self, JobEvent, JobHandle},
     services::{self, Service},
-    store::{Installed, Settings},
+    store::{self, Installed, Settings},
+    ytdlp::{self, Link, Provider},
 };
 use std::{
     path::{Path, PathBuf},
@@ -40,13 +41,49 @@ pub struct Choice {
     pub downloader_name: String,
 }
 
+pub enum Source {
+    Extension(Installed),
+    Builtin(Provider),
+}
+
+impl Source {
+    pub fn extension(&self) -> Option<&Installed> {
+        match self {
+            Self::Extension(extension) => Some(extension),
+            Self::Builtin(_) => None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Extension(extension) => &extension.manifest.id,
+            Self::Builtin(provider) => provider.id(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Extension(extension) => &extension.manifest.name,
+            Self::Builtin(provider) => provider.name(),
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.extension().map_or(Kind::Downloader, |ext| ext.manifest.kind)
+    }
+
+    pub fn can_write_tags(&self) -> bool {
+        self.extension().is_some_and(|ext| ext.manifest.can_write_tags())
+    }
+}
+
 pub struct Job {
     pub id: u64,
     pub url: String,
     /// A downloaded FLAC passed to a lyrics or metadata extension.
     pub lookup_file: Option<PathBuf>,
     pub service: Option<&'static Service>,
-    pub extension: Installed,
+    pub source: Source,
     /// Option choice per option of `extension`, fixed when the job was added.
     pub picks: Vec<usize>,
     pub output: PathBuf,
@@ -92,16 +129,17 @@ impl Drop for Job {
 }
 
 impl Job {
-    fn queued(id: u64, url: String, service: Option<&'static Service>, extension: Installed, picks: Vec<usize>, settings: &Settings) -> Self {
+    fn queued(id: u64, url: String, service: Option<&'static Service>, source: Source, picks: Vec<usize>, settings: &Settings) -> Self {
+        let auto_tag = settings.auto_tag && matches!(source, Source::Extension(_));
         Self {
             id,
             url,
             service,
-            extension,
+            source,
             picks,
             output: settings.output.clone(),
             layout: settings.layout,
-            auto_tag: settings.auto_tag,
+            auto_tag,
             staging: None,
             lookup_file: None,
             status: Status::Queued,
@@ -189,6 +227,18 @@ pub fn validate_saved_files(
 
 /// Applies one output line to a running job; returns a cover URL to fetch.
 fn job_line(job: &mut Job, line: String) -> Option<String> {
+    let line = if matches!(job.source, Source::Builtin(_)) {
+        if let Some(value) = ytdlp::progress(&line) {
+            job.progress = Some(value);
+            return None;
+        }
+        if line.starts_with("@flacora-ytdlp-progress ") {
+            return None;
+        }
+        line.strip_prefix("ERROR: ").map(|error| format!("Error: {error}")).unwrap_or(line)
+    } else {
+        line
+    };
     match protocol::parse(&line) {
         Some(Event::Track { title, artist, album, cover }) => {
             job.title = Some(title).filter(|t| !t.is_empty());
@@ -210,7 +260,7 @@ fn job_line(job: &mut Job, line: String) -> Option<String> {
         Some(Event::Links(links)) => job.links = links,
         Some(Event::Services(_)) => {}
         None if line.starts_with(protocol::PREFIX) => {}
-        None if job.extension.manifest.kind == Kind::Resolver
+        None if job.source.kind() == Kind::Resolver
             && line.split_once(':').is_some_and(|(name, url)| {
                 services::is_excluded_service(name)
                     || extensions::url_host(url.trim()).is_some_and(|host| services::is_excluded_host(&host))
@@ -228,6 +278,108 @@ fn job_line(job: &mut Job, line: String) -> Option<String> {
         }
     }
     None
+}
+
+pub(crate) fn builtin_link(url: &reqwest::Url) -> Option<(Provider, Link)> {
+    if !matches!(url.scheme(), "http" | "https") || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    Provider::ALL.into_iter().find_map(|provider| provider.link(host, url.path()).map(|link| (provider, link)))
+}
+
+fn builtin_download_url(provider: Provider, input: &str) -> Result<String, String> {
+    let mut url = reqwest::Url::parse(input).map_err(|_| "Invalid track URL".to_owned())?;
+    let (_, link) = builtin_link(&url).filter(|(selected, _)| *selected == provider)
+        .ok_or_else(|| "Not a supported track URL".to_owned())?;
+    url.set_scheme("https").map_err(|_| "Invalid track URL".to_owned())?;
+    normalize_download_url(&mut url);
+    if link == Link::Track {
+        return Ok(url.into());
+    }
+
+    // Follow share links ourselves so yt-dlp never needs its generic URL extractor.
+    let client = reqwest::blocking::Client::builder().https_only(true)
+        .redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(8))
+        .build().map_err(|_| "Could not start the share-link request".to_owned())?;
+    for _ in 0..3 {
+        let response = client.get(url.clone()).send().map_err(|_| "Could not open the share link".to_owned())?;
+        if !response.status().is_redirection() {
+            break;
+        }
+        let Some(mut target) = response.headers().get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok()).and_then(|value| url.join(value).ok()) else { break };
+        if target.scheme() != "https" {
+            break;
+        }
+        match builtin_link(&target) {
+            Some((next, Link::Track)) if next == provider => {
+                normalize_download_url(&mut target);
+                return Ok(target.into());
+            }
+            Some((next, Link::Share)) if next == provider => url = target,
+            _ => break,
+        }
+    }
+    Err("The share link does not point to an individual track".into())
+}
+
+fn normalize_download_url(url: &mut reqwest::Url) {
+    url.set_fragment(None);
+    if url.path().ends_with('/') {
+        let path = url.path().trim_end_matches('/').to_owned();
+        url.set_path(&path);
+    }
+}
+
+fn builtin_spec(provider: Provider, url: &str, cwd: PathBuf, root: &Path) -> Result<runner::Spec, String> {
+    let program = ytdlp::executable().ok_or("Install yt-dlp and make it available on PATH to run this built-in download.")?;
+    let ffmpeg = store::find_ffmpeg(root).ok_or("Install FFmpeg and ffprobe to run this built-in download.")?;
+    let ffprobe = store::find_ffprobe(root).ok_or("Install ffprobe to run this built-in download.")?;
+    // Let yt-dlp locate both tools independently, including Flacora's cache.
+    let parent_path = std::env::var_os("PATH").unwrap_or_default();
+    let helpers = [ffmpeg.parent(), ffprobe.parent()].into_iter().flatten().map(Path::to_path_buf);
+    let path = std::env::join_paths(helpers.chain(std::env::split_paths(&parent_path)
+        .filter_map(|directory| std::path::absolute(directory).ok())))
+        .map_err(|_| "Could not set PATH for the download tools".to_owned())?;
+    let path = path.into_string().map_err(|_| "The download tools require a Unicode PATH".to_owned())?;
+    let url = builtin_download_url(provider, url)?;
+    Ok(runner::Spec {
+        program,
+        args: provider.args(&url),
+        env: vec![("PATH".into(), path)],
+        cwd,
+        browser_root: None,
+    })
+}
+
+/// Some streams already have album tags that aren't exposed by the extractor.
+/// Use the actual file's tags for the library and folder layout when possible.
+fn builtin_names(root: &Path, file: &Path, names: &mut TrackNames) {
+    let Some(probe) = store::find_ffprobe(root) else { return };
+    let mut command = std::process::Command::new(probe);
+    runner::no_console_window(&mut command);
+    let Ok(result) = command.args([
+        "-v", "error", "-select_streams", "a:0", "-protocol_whitelist", "file",
+        "-show_entries", "format_tags=title,artist,album:stream_tags=title,artist,album",
+        "-of", "json", "--",
+    ]).arg(file).stdin(std::process::Stdio::null()).output() else { return };
+    if !result.status.success() {
+        return;
+    }
+    let Ok(metadata) = serde_json::from_slice::<serde_json::Value>(&result.stdout) else { return };
+    let format = metadata["format"]["tags"].as_object();
+    let audio = metadata["streams"][0]["tags"].as_object();
+    for (key, field) in [("title", &mut names.title), ("artist", &mut names.artist), ("album", &mut names.album)] {
+        if let Some(value) = [format, audio].into_iter().flatten().find_map(|tags| {
+            tags.iter().find(|(name, _)| name.eq_ignore_ascii_case(key))
+                .and_then(|(_, value)| value.as_str()).map(str::trim).filter(|value| !value.is_empty())
+        }) {
+            *field = Some(value.to_owned());
+        }
+    }
 }
 
 pub fn now() -> u64 {
@@ -260,16 +412,24 @@ impl App {
                 continue;
             }
             let host = extensions::url_host(&url).unwrap_or_default();
-            // A downloader takes the link; otherwise a resolver finds it elsewhere first.
-            let Some(extension) = self.selected_for(&host).or_else(|| self.resolver_for(&host)).cloned() else {
+            // Existing downloaders and link resolvers keep their routes.
+            let (source, picks) = if let Some(extension) = self.selected_for(&host).or_else(|| self.resolver_for(&host)) {
+                let picks = extension.manifest.options.iter().map(|o| self.pick_index(&extension.manifest.id, o)).collect();
+                (Source::Extension(extension.clone()), picks)
+            } else if let Some(provider) = self.builtin_for(&url) {
+                (Source::Builtin(provider), Vec::new())
+            } else {
                 unsupported.push(host);
                 continue;
             };
-            let picks = extension.manifest.options.iter().map(|o| self.pick_index(&extension.manifest.id, o)).collect();
             let id = self.next_job;
             self.next_job += 1;
-            let mut job = Job::queued(id, url, services::detect(&host), extension, picks, &self.settings);
-            if job.extension.manifest.kind == Kind::Resolver {
+            let service = match &source {
+                Source::Builtin(Provider::SoundCloud) => Some(&services::SOUNDCLOUD),
+                Source::Extension(_) => services::detect(&host),
+            };
+            let mut job = Job::queued(id, url, service, source, picks, &self.settings);
+            if job.source.kind() == Kind::Resolver {
                 job.batch_service = batch_service;
             }
             self.jobs.push(job);
@@ -315,12 +475,12 @@ impl App {
             return None;
         };
         let id = &extension.manifest.id;
-        if self.jobs.iter().any(|j| !j.is_finished() && &j.extension.manifest.id == id && j.lookup_file.as_ref() == Some(&file)) {
+        if self.jobs.iter().any(|j| !j.is_finished() && j.source.id() == id && j.lookup_file.as_ref() == Some(&file)) {
             self.warn("This lookup is already in the queue.");
             return None;
         }
         let picks = extension.manifest.options.iter().map(|o| self.pick_index(id, o)).collect();
-        let mut job = Job::queued(self.next_job, entry.url.clone(), None, extension, picks, &self.settings);
+        let mut job = Job::queued(self.next_job, entry.url.clone(), None, Source::Extension(extension), picks, &self.settings);
         job.lookup_file = Some(file);
         job.title = Some(entry.title.clone());
         job.artist = Some(entry.artist.clone()).filter(|s| !s.is_empty());
@@ -337,26 +497,30 @@ impl App {
         }
         let Some(index) = self.jobs.iter().position(|j| j.status == Status::Queued) else { return };
         let job = &self.jobs[index];
-        let id = &job.extension.manifest.id;
-        if self.removing.contains(id) || !self.installed.iter().any(|i| i.manifest.id == *id) {
-            let name = job.extension.manifest.name.clone();
-            self.jobs[index].status = Status::Failed(format!("Install {name} to run this job."));
-            return self.pump();
-        }
-        let Some(program) = job.extension.executable() else {
-            let name = job.extension.manifest.name.clone();
-            self.jobs[index].status = Status::Failed(format!("{name} has no build for this computer"));
-            return self.pump();
+        let extension = if let Some(extension) = job.source.extension() {
+            let id = &extension.manifest.id;
+            let name = &extension.manifest.name;
+            if self.removing.contains(id) || !self.installed.iter().any(|i| i.manifest.id == *id) {
+                self.jobs[index].status = Status::Failed(format!("Install {name} to run this job."));
+                return self.pump();
+            }
+            let Some(program) = extension.executable() else {
+                self.jobs[index].status = Status::Failed(format!("{name} has no build for this computer"));
+                return self.pump();
+            };
+            Some((program, extension.manifest.clone(), self.paths.data(id), self.paths.browser()))
+        } else {
+            None
         };
-        let manifest = job.extension.manifest.clone();
-        let (data, browser) = (self.paths.data(&manifest.id), self.paths.browser());
+        let builtin = match job.source { Source::Builtin(provider) => Some(provider), _ => None };
+        let kind = job.source.kind();
         let flacora_home = std::path::absolute(&self.paths.root).unwrap_or_else(|_| self.paths.root.clone());
         let output_dir = job.output.clone();
         let layout = job.layout;
         let url = job.url.clone();
         let lookup_file = job.lookup_file.clone();
         let picks = job.picks.clone();
-        let has_monochrome = manifest.kind == Kind::Resolver && !self.candidates_for("tracks.monochrome.st").is_empty();
+        let has_monochrome = kind == Kind::Resolver && !self.candidates_for("tracks.monochrome.st").is_empty();
         let job_id = job.id;
         let Some(link) = &self.link else { return };
         let msg_send = link.sender();
@@ -367,8 +531,13 @@ impl App {
         job.stage = Some("Starting".into());
         job.handle = Some(handle.clone());
         std::thread::spawn(move || {
-            let staging = if manifest.kind == Kind::Downloader {
-                match layout.staging(&output_dir) {
+            let staging = if kind == Kind::Downloader {
+                let result = if builtin.is_some() {
+                    output::stage_download(&output_dir).map(Some)
+                } else {
+                    layout.staging(&output_dir)
+                };
+                match result {
                     Ok(staging) => staging,
                     Err(error) => {
                         msg_send(Msg::Job(
@@ -381,14 +550,28 @@ impl App {
             } else {
                 None
             };
-            let output_text = staging
+            let output_path = staging
                 .as_ref()
                 .map_or(output_dir.as_path(), |dir| dir.path())
-                .to_string_lossy()
-                .into_owned();
+                .to_path_buf();
             if let Some(staging) = staging {
                 msg_send(Msg::JobStaging(job_id, staging));
             }
+            let event_send = Arc::new(move |event| msg_send(Msg::Job(job_id, event)));
+            if let Some(provider) = builtin {
+                if handle.is_cancelled() {
+                    event_send(JobEvent::Exit(Ok(-1)));
+                    return;
+                }
+                let result = builtin_spec(provider, &url, output_path, &flacora_home)
+                    .and_then(|spec| runner::spawn_into(handle, spec, event_send.clone()));
+                if let Err(error) = result {
+                    event_send(JobEvent::Exit(Err(error)));
+                }
+                return;
+            }
+            let Some((program, manifest, data, browser)) = extension else { return };
+            let output_text = output_path.to_string_lossy();
             let (data_text, browser_text) = (
                 data.to_string_lossy().into_owned(),
                 browser.to_string_lossy().into_owned(),
@@ -416,7 +599,6 @@ impl App {
                 cwd: data,
                 browser_root: manifest.browser.then(|| flacora_home.clone()),
             };
-            let event_send = Arc::new(move |event| msg_send(Msg::Job(job_id, event)));
             if let Err(error) = runner::spawn_into(handle, spec, event_send.clone()) {
                 event_send(JobEvent::Exit(Err(error)));
             }
@@ -452,26 +634,40 @@ impl App {
                             .iter()
                             .rev()
                             .find_map(|l| protocol::error_line(l))
-                            .unwrap_or(format!("The extension exited with code {code}")),
+                            .unwrap_or_else(|| format!("{} exited with code {code}", job.source.name())),
                     ),
                     Err(e) => Status::Failed(e),
                 };
                 let staging = job.staging.take();
                 let enforce_containment = self.link.is_some();
                 if job.status == Status::Done {
-                    match (job.extension.manifest.kind, staging) {
+                    match (job.source.kind(), staging) {
                         (Kind::Resolver, _) => self.offer_choices(job_id),
                         _ if job.saved.is_empty() => {
-                            job.status = Status::Failed("The extension did not report a saved file".into());
+                            job.status = Status::Failed(format!("{} did not report a saved file", job.source.name()));
                         }
                         (Kind::Downloader, Some(staging)) => {
                             let layout = job.layout;
                             let output = job.output.clone();
                             let files = std::mem::take(&mut job.saved);
-                            let names = TrackNames { title: job.title.clone(), artist: job.artist.clone(), album: job.album.clone() };
+                            let mut names = TrackNames { title: job.title.clone(), artist: job.artist.clone(), album: job.album.clone() };
+                            let builtin = matches!(job.source, Source::Builtin(_));
+                            let root = self.paths.root.clone();
                             job.status = Status::Running;
                             job.stage = Some("Organizing Download".into());
-                            self.background(move || Msg::DownloadPlaced(job_id, layout.place(staging, &output, &files, names)));
+                            self.background(move || {
+                                if builtin {
+                                    let valid = match validate_saved_files(Some(staging.path()), &files, true) {
+                                        Ok(valid) => valid,
+                                        Err(error) => return Msg::DownloadPlaced(job_id, Err(error), None),
+                                    };
+                                    if let Some(audio) = valid.iter().find(|path| library::is_audio_file(path)) {
+                                        builtin_names(&root, Path::new(audio), &mut names);
+                                    }
+                                }
+                                let result = layout.place(staging, &output, &files, names.clone());
+                                Msg::DownloadPlaced(job_id, result, builtin.then_some(names))
+                            });
                             return;
                         }
                         (Kind::Downloader, None) => {
@@ -498,7 +694,7 @@ impl App {
                                 let files = std::mem::take(&mut job.saved);
                                 job.status = Status::Running;
                                 job.stage = Some("Verifying Output".into());
-                                if job.extension.manifest.can_write_tags() && let Some(file) = file {
+                                if job.source.can_write_tags() && let Some(file) = file {
                                     let paths = self.paths.clone();
                                     self.background(move || {
                                         let result = (|| {
@@ -536,7 +732,7 @@ impl App {
     pub fn job_validated(&mut self, job_id: u64, result: Result<Vec<String>, String>) {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id && j.is_running()) else { return };
         let cancelled = job.cancelling;
-        let is_downloader = job.extension.manifest.kind == Kind::Downloader;
+        let is_downloader = job.source.kind() == Kind::Downloader;
         job.cancelling = false;
         job.stage = None;
         if cancelled {
@@ -609,7 +805,7 @@ impl App {
         self.job_validated(job_id, Ok(vec![track.file]));
     }
 
-    pub fn download_placed(&mut self, job_id: u64, result: Result<Vec<String>, String>) {
+    pub fn download_placed(&mut self, job_id: u64, result: Result<Vec<String>, String>, names: Option<TrackNames>) {
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id && j.is_running()) else { return };
         let cancelled = job.cancelling;
         job.cancelling = false;
@@ -632,6 +828,11 @@ impl App {
         match result {
             Ok(files) => {
                 job.saved = files;
+                if let Some(names) = names {
+                    job.title = names.title;
+                    job.artist = names.artist;
+                    job.album = names.album;
+                }
                 job.status = Status::Done;
                 self.record(job_id);
             }
@@ -662,7 +863,7 @@ impl App {
             choices.push((extensions::rank(&downloader.manifest.id), service_rank, choice));
         }
         choices.sort_by_key(|(rank, service, _)| (*rank, *service));
-        let resolver = self.jobs[index].extension.manifest.name.clone();
+        let resolver = self.jobs[index].source.name().to_owned();
         let job = &mut self.jobs[index];
         if choices.is_empty() {
             let found: Vec<&str> = job.links.iter().map(|(service, _)| service.as_str()).collect();
@@ -721,13 +922,13 @@ impl App {
     fn queue_resolved_job(&mut self, index: usize, service: &'static Service, url: String, downloader: Installed) {
         let picks = downloader.manifest.options.iter().map(|o| self.pick_index(&downloader.manifest.id, o)).collect();
         let job = &mut self.jobs[index];
-        let resolver = job.extension.manifest.name.clone();
+        let resolver = job.source.name().to_owned();
         job.log.push(format!("{resolver}: chose {}, downloading with {}", service.name, downloader.manifest.name));
         job.resolved = Some((resolver, job.service));
         job.service = Some(service);
         job.url = url;
         job.picks = picks;
-        job.extension = downloader;
+        job.source = Source::Extension(downloader);
         job.choices.clear();
         job.status = Status::Queued;
     }
@@ -743,7 +944,7 @@ impl App {
             artist: job.artist.clone().unwrap_or_default(),
             album: job.album.clone().unwrap_or_default(),
             service: job.service.map(|s| s.name.to_owned()).unwrap_or_default(),
-            extension: job.extension.manifest.name.clone(),
+            extension: job.source.name().to_owned(),
             quality: job.quality.clone().unwrap_or_default(),
             url: job.url.clone(),
             files: job.saved.clone(),

@@ -607,7 +607,12 @@ fn job_dto(job: &Job) -> JobDto {
         url: job.url.clone(),
         service: job.service.map(|service| service.name.to_string()),
         service_key: job.service.map(|service| service.key.to_string()),
-        extension: extension_dto_manifest(&job.extension),
+        extension: job.source.extension().map(extension_dto_manifest).unwrap_or_else(|| ExtensionDto {
+            id: job.source.id().into(),
+            name: job.source.name().into(),
+            kind: job.source.kind().label().into(),
+            ..ExtensionDto::default()
+        }),
         status,
         error,
         title: job.title.clone(),

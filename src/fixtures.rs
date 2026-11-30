@@ -3,7 +3,7 @@
 use crate::{
     app::{App, Page},
     extensions::{self, Manifest},
-    jobs::{Job, Status},
+    jobs::{Job, Source, Status},
     library::Entry,
     runner::JobHandle,
     services,
@@ -78,7 +78,7 @@ pub fn job(app: &mut App, extension: &str, url: &str, status: Status) -> u64 {
         lookup_file: None,
         service: services::detect(&host),
         picks: extension.manifest.options.iter().map(|o| o.default_index()).collect(),
-        extension,
+        source: Source::Extension(extension),
         output: app.settings.output.clone(),
         layout: app.settings.layout,
         auto_tag: app.settings.auto_tag,

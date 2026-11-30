@@ -274,19 +274,23 @@ pub fn tools(paths: &Paths) -> Tools {
     Tools { ffmpeg, browser }
 }
 
-fn find_ffmpeg(root: &Path) -> Option<PathBuf> {
-    let names = if cfg!(windows) { ["ffmpeg.exe", "ffprobe.exe"] } else { ["ffmpeg", "ffprobe"] };
+pub(crate) fn find_ffmpeg(root: &Path) -> Option<PathBuf> {
+    find_ffprobe(root)?;
+    find_ffmpeg_tool(root, if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" })
+}
+
+pub(crate) fn find_ffprobe(root: &Path) -> Option<PathBuf> {
+    find_ffmpeg_tool(root, if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" })
+}
+
+fn find_ffmpeg_tool(root: &Path, name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let cache = root.join("ffmpeg");
     let folders = [cache.join("ffmpeg-9.0"), cache.join("ffmpeg-9.0.2")];
-    let find = |name: &str| {
-        std::env::split_paths(&path).map(|folder| folder.join(name))
-            .chain(folders.iter().map(|folder| folder.join(name)))
-            .find(|file| file.is_file())
-            .and_then(|file| std::path::absolute(file).ok())
-    };
-    find(names[1])?;
-    find(names[0])
+    std::env::split_paths(&path).map(|folder| folder.join(name))
+        .chain(folders.iter().map(|folder| folder.join(name)))
+        .find(|file| file.is_file())
+        .and_then(|file| std::path::absolute(file).ok())
 }
 
 fn ffmpeg_version(output: &str) -> Option<&str> {

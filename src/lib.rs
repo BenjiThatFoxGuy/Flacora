@@ -21,6 +21,7 @@ pub mod store;
 pub mod track_links;
 pub mod ui;
 pub mod updates;
+pub mod ytdlp;
 #[cfg(windows)]
 pub mod window;
 

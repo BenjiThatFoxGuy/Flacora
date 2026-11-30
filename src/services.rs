@@ -29,6 +29,9 @@ pub const SERVICES: [Service; 9] = [
     Service { key: "youtube", name: "YouTube", hosts: &["youtube.com", "youtu.be"] },
 ];
 
+/// A history label for native jobs. Keep it out of plugin host/key detection.
+pub const SOUNDCLOUD: Service = Service { key: "soundcloud", name: "SoundCloud", hosts: &["soundcloud.com"] };
+
 /// How many of `SERVICES` appear in the primary download settings.
 pub const PRIMARY_DOWNLOAD_COUNT: usize = 4;
 

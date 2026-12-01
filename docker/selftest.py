@@ -160,6 +160,60 @@ def wait_for(description, check, timeout=90):
     return None
 
 
+def check_soundcloud(name, base):
+    """Exercise the built-in route and inspect the real media inside the image."""
+    subprocess.run(
+        ["docker", "exec", "--user", "flacora", name, "yt-dlp", "--version"],
+        check=True,
+    )
+    url = "https://soundcloud.com/the80m/the-following"
+    post_json(f"{base}/api/enqueue", {"urls": [url]})
+
+    def completed():
+        jobs = get_json(f"{base}/api/state")[1]["jobs"]
+        return next((job for job in jobs if job["url"] == url
+                     and job["status"] in ("done", "failed", "cancelled")), None)
+
+    job = wait_for("built-in SoundCloud download completes", completed, timeout=180)
+    if not job:
+        return False
+    if job["status"] != "done":
+        print(f"FAIL: SoundCloud download: {job.get('error')}")
+        print("\n".join(job.get("log", [])[-15:]))
+        return False
+    if job["extension"]["id"] != "builtin:soundcloud":
+        print(f"FAIL: wrong SoundCloud handler: {job['extension']}")
+        return False
+    files = job["saved"]
+    if len(files) != 1 or not files[0].startswith("/output/") or "/.flacora-" in files[0]:
+        print(f"FAIL: SoundCloud file not published to /output: {files}")
+        return False
+    probe = subprocess.run(
+        ["docker", "exec", "--user", "flacora", name, "ffprobe", "-v", "error",
+         "-show_streams", "-show_format", "-of", "json", "--", files[0]],
+        check=True, capture_output=True, text=True,
+    )
+    media = json.loads(probe.stdout)
+    tags = {key.lower(): value for section in [media["format"], *media["streams"]]
+            for key, value in section.get("tags", {}).items()}
+    expected = {"title": "The Following", "artist": "80M", "album": "Insomnia EP",
+                "genre": "Dance & EDM", "date": "2017-09-26"}
+    actual = {key: tags.get(key) for key in expected}
+    if actual != expected:
+        print(f"FAIL: embedded SoundCloud tags: {actual} (expected {expected})")
+        return False
+    if not any(stream.get("disposition", {}).get("attached_pic") for stream in media["streams"]) \
+            and "metadata_block_picture" not in tags:
+        print("FAIL: SoundCloud file has no embedded artwork")
+        return False
+    codecs = [stream["codec_name"] for stream in media["streams"] if stream["codec_type"] == "audio"]
+    if not codecs or any(codec not in ("aac", "opus", "mp3") for codec in codecs):
+        print(f"FAIL: SoundCloud audio was unexpectedly transcoded: {codecs}")
+        return False
+    print(f"ok: real SoundCloud download, embedded artwork and tags: {actual}")
+    return True
+
+
 def run(image):
     root = tempfile.mkdtemp(prefix="flacora-selftest-")
     config = os.path.join(root, "config")
@@ -308,6 +362,9 @@ def run(image):
             print(f"  expansion: busy={catalog.get('busy')} expanding={catalog.get('expanding')} "
                   f"status={catalog.get('expand_status')} error={catalog.get('error')}")
             print(f"  jobs now: {len(state.get('jobs') or [])} (before {before})")
+            return False
+
+        if not check_soundcloud(name, base):
             return False
 
         print("PASS: end-to-end container check")

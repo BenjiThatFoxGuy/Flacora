@@ -38,6 +38,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
+# Remote ADD revalidates the source on each build, including with a warm cache.
+# The latest standalone amd64 release includes Mutagen for AAC/Opus artwork.
+ADD --chmod=755 https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux /usr/local/bin/yt-dlp
+RUN yt-dlp --version
+
 RUN useradd -m -s /bin/sh flacora
 
 COPY --from=builder /build/target/release/flacora-server /usr/local/bin/flacora-server

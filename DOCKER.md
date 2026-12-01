@@ -38,6 +38,18 @@ Open **Extensions**, pick a `.fext` package and install it. Packages are listed
 at <https://rentry.org/flacora>. FFmpeg is included in the image. Browser-backed
 extensions download their browser on first use.
 
+## Built-in SoundCloud downloads
+
+SoundCloud track downloads need no extension or extra installation. The image
+fetches the latest standalone yt-dlp release at build time, including Mutagen,
+and includes FFmpeg and ffprobe.
+Paste an individual track or share link into Downloads. An installed matching
+downloader or link resolver still takes priority.
+
+The original audio codec is retained, with embedded tags and artwork where
+available. The container check downloads a real track through the web API and
+checks the saved file's title, artist, album, genre, date and cover with ffprobe.
+
 ## Builds
 
 GitHub Actions builds the image from source on every push to `main` and publishes

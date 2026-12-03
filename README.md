@@ -32,6 +32,16 @@ docker compose up -d
 Then open <http://localhost:8080>. The image is published to
 `ghcr.io/benjithatfoxguy/flacora`.
 
+### Octo-Fiesta integration (in development)
+
+This fork is being extended with a separate catalog lookup and idempotent
+ensure-download API for our [Octo-Fiesta hard fork](https://github.com/BenjiThatFoxGuy/octo-fiesta).
+Octo-Fiesta will reach Flacora by Docker service name, ask for a track, wait
+until Flacora has validated and placed the completed file, then serve it from
+the shared music volume with range support. Playback will not wait for a
+Navidrome library scan. The existing browser queue and catalog remain
+separate from these integration requests. This API is **not shipped yet**.
+
 ## Built-in SoundCloud downloads
 
 Paste an individual SoundCloud track URL or an `on.soundcloud.com` share link

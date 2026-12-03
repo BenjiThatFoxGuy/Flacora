@@ -32,6 +32,38 @@ Then open <http://localhost:8080>.
 - Keep the port on a trusted network or behind an authenticated proxy; the web
   UI has no login.
 
+## Octo integration API (source branch; not yet published)
+
+Use the server's trusted Docker network; the API has no authentication. Mount
+Flacora's `/output` as the same library root in the consumer. The integration
+endpoints do not read or change the browser's catalog selection, draft or
+preferred provider. Catalog results use extension-provided track URLs as stable
+identifiers (`kind`, `title`, `detail`, `url`, `artwork`). The `detail` field is
+provider prose, not separately parsed artist/album metadata.
+
+- `POST /api/integration/catalog/search` — JSON `{"query":"name","provider":"optional-id"}`.
+- `GET /api/integration/catalog/lookup?url=<encoded-https-url>&provider=<optional-id>` —
+  browse a track, album or playlist URL. Both return `{"provider":"id","page":
+  {"title":"…","note":"…","items":[…],"next":null,"artwork":null,"sections":[]}}`.
+  A provider is required if more than one installed catalog extension matches;
+  the `next` cursor is returned but pagination is not yet exposed here.
+- `POST /api/integration/downloads/ensure` — JSON `{"url":"https://…/track/…"}`.
+  Returns `{"id":1,"url":"…","status":"queued|running|done|failed|cancelled",
+  "error":null,"file":null}`. The same exact URL joins the same job while it
+  remains in the process's queue, even if a resolver changes the download URL.
+  Resolver choices use the existing downloader priority automatically.
+- `GET /api/integration/jobs/{id}` — poll that job in the same shape. Only
+  `status: "done"` with a non-null `file` may be served. `file` is a validated,
+  existing audio file path relative to the output root captured by that job.
+  Flacora does not provide a direct streaming endpoint here; serve it from the
+  shared mount and check containment on the consumer side too.
+
+Downloads continue if the HTTP connection closes. Failed/cancelled jobs are
+not automatically retried. The idempotency record is in-memory: restarting
+Flacora or removing/clearing a finished job discards its job ID and a later
+ensure can download again. Existing web queue controls can still cancel jobs.
+Do not expose this unauthenticated API on a public interface.
+
 ## Extensions
 
 Open **Extensions**, pick a `.fext` package and install it. Packages are listed

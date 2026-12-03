@@ -6,6 +6,7 @@
 //! change.
 
 use flacora::app::{App, NotificationKind};
+use crate::integration::{self, CatalogQuery, CatalogResult, IntegrationJob};
 use flacora::{Tx, Waker};
 use flacora::extensions;
 use flacora::jobs::{Choice as JobChoice, Job, Status};
@@ -24,6 +25,9 @@ use std::time::{Duration, Instant};
 /// A request from the HTTP layer to the engine.
 #[derive(Debug)]
 pub enum Command {
+    IntegrationCatalog { query: CatalogQuery, reply: Sender<Result<CatalogResult, String>> },
+    IntegrationEnsure { url: String, reply: Sender<Result<IntegrationJob, String>> },
+    IntegrationJob { id: u64, reply: Sender<Option<IntegrationJob>> },
     Enqueue {
         urls: Vec<String>,
         service: Option<String>,
@@ -344,6 +348,22 @@ pub fn run(cmd_rx: Receiver<Command>, state_tx: Sender<State>) {
 
 fn handle(app: &mut App, command: Command) -> bool {
     match command {
+        Command::IntegrationCatalog { query, reply } => {
+            integration::catalog(app, query, reply);
+            false
+        }
+        Command::IntegrationEnsure { url, reply } => {
+            let result = app.ensure_integration(&url).map_err(str::to_owned)
+                .and_then(|id| app.jobs.iter().find(|job| job.id == id).map(integration::job)
+                    .ok_or_else(|| "job_not_found".into()));
+            let changed = result.is_ok();
+            let _ = reply.send(result);
+            changed
+        }
+        Command::IntegrationJob { id, reply } => {
+            let _ = reply.send(app.jobs.iter().find(|job| job.id == id && job.integration_url.is_some()).map(integration::job));
+            false
+        }
         Command::Enqueue { urls, service, options } => {
             app.url.text = urls.join("\n");
             for (extension, option, index) in options {

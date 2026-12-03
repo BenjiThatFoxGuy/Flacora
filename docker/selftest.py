@@ -10,6 +10,7 @@ Usage: selftest.py <image>
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 import shutil
 import socket
@@ -19,6 +20,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 
 HOST = "127.0.0.1"
@@ -133,6 +135,14 @@ def post_json(url, payload):
     )
     with urllib.request.urlopen(request, timeout=10) as response:
         return response.status
+
+def post_json_result(url, payload):
+    request = urllib.request.Request(
+        url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response)
 
 
 def wait_for(description, check, timeout=90):
@@ -338,6 +348,38 @@ def run(image):
 
         if not wait_for("catalog extension installs", catalog_installed):
             return False
+
+        # Independent catalog reads must not replace the browser's current page.
+        original_catalog = get_json(state_url)[1]["catalog"]
+        search = post_json_result(f"{base}/api/integration/catalog/search", {"query": "synthetic"})
+        lookup_url = f"https://{SERVICE}/album/1"
+        lookup = get_json(f"{base}/api/integration/catalog/lookup?url={urllib.parse.quote(lookup_url)}")[1]
+        if (search["provider"] != CATALOG_ID or search["page"]["items"][0]["url"] != f"https://{SERVICE}/track/1"
+                or lookup["page"]["title"] != "Album 1"
+                or get_json(state_url)[1]["catalog"] != original_catalog):
+            print("FAIL: independent integration catalog results or UI isolation")
+            return False
+        print("ok: independent catalog search and lookup")
+
+        # Two callers join the same engine job; polling returns only a placed relative file.
+        track_url = f"https://{SERVICE}/track/integration"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(post_json_result, f"{base}/api/integration/downloads/ensure",
+                                    {"url": track_url}) for _ in range(2)]
+            first, second = [request.result() for request in requests]
+        if first["id"] != second["id"]:
+            print("FAIL: ensure did not join the existing job")
+            return False
+        def integration_done():
+            job = get_json(f"{base}/api/integration/jobs/{first['id']}")[1]
+            return job if job["status"] in ("done", "failed", "cancelled") else None
+        completed = wait_for("integration file is placed", integration_done)
+        if not completed or completed["status"] != "done" or not completed["file"] \
+                or os.path.isabs(completed["file"]) or ".flacora-" in completed["file"] \
+                or not os.path.isfile(os.path.join(output, completed["file"])):
+            print(f"FAIL: integration completed without a validated shared file: {completed}")
+            return False
+        print("ok: ensure joins and returns placed library-relative file")
 
         before = len(get_json(state_url)[1]["jobs"])
         post_json(f"{base}/api/catalog/submit", {"input": "synthetic"})

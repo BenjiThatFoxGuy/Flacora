@@ -1,6 +1,7 @@
 //! HTTP API and file browsing for the headless engine.
 
 use crate::engine::{Command, State};
+use crate::integration::CatalogQuery;
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Multipart, Path as AxPath, Query, State as AxState};
 use axum::http::{header, StatusCode};
@@ -9,7 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use tower_http::cors::CorsLayer;
 
@@ -23,6 +24,10 @@ type SharedState = AxState<Arc<Shared>>;
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/api/state", get(get_state))
+        .route("/api/integration/catalog/search", post(integration_search))
+        .route("/api/integration/catalog/lookup", get(integration_lookup))
+        .route("/api/integration/downloads/ensure", post(integration_ensure))
+        .route("/api/integration/jobs/{id}", get(integration_job))
         .route("/api/enqueue", post(post_enqueue))
         .route("/api/jobs/clear-finished", post(clear_finished))
         .route("/api/jobs/cancel-all", post(cancel_all))
@@ -114,6 +119,78 @@ fn contained(root: &Path, path: &str) -> Option<PathBuf> {
 }
 
 // -------------------------------------------------------------------- handlers
+
+#[derive(Deserialize)]
+struct IntegrationSearchRequest {
+    query: String,
+    provider: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IntegrationLookupQuery {
+    url: String,
+    provider: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IntegrationEnsureRequest {
+    url: String,
+}
+
+fn integration_error(error: &str) -> StatusCode {
+    match error {
+        "engine_not_ready" => StatusCode::SERVICE_UNAVAILABLE,
+        "catalog_provider_unavailable" | "unsupported_url" => StatusCode::NOT_FOUND,
+        "provider_required" => StatusCode::CONFLICT,
+        "catalog_timeout" => StatusCode::GATEWAY_TIMEOUT,
+        "invalid_url" | "invalid_query" | "collection_not_supported" => StatusCode::UNPROCESSABLE_ENTITY,
+        _ => StatusCode::BAD_GATEWAY,
+    }
+}
+
+async fn catalog_request(state: Arc<Shared>, query: CatalogQuery) -> Response {
+    let (reply, result) = mpsc::channel();
+    if state.cmd_tx.send(Command::IntegrationCatalog { query, reply }).is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match tokio::task::spawn_blocking(move || result.recv()).await {
+        Ok(Ok(Ok(page))) => Json(page).into_response(),
+        Ok(Ok(Err(error))) => (integration_error(&error), Json(serde_json::json!({ "error": error }))).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn integration_search(state: SharedState, Json(request): Json<IntegrationSearchRequest>) -> Response {
+    catalog_request(state.0, CatalogQuery::Search { query: request.query, provider: request.provider }).await
+}
+
+async fn integration_lookup(state: SharedState, Query(query): Query<IntegrationLookupQuery>) -> Response {
+    catalog_request(state.0, CatalogQuery::Lookup { url: query.url, provider: query.provider }).await
+}
+
+async fn integration_ensure(state: SharedState, Json(request): Json<IntegrationEnsureRequest>) -> Response {
+    let (reply, result) = mpsc::channel();
+    if state.cmd_tx.send(Command::IntegrationEnsure { url: request.url, reply }).is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match tokio::task::spawn_blocking(move || result.recv()).await {
+        Ok(Ok(Ok(job))) => Json(job).into_response(),
+        Ok(Ok(Err(error))) => (integration_error(&error), Json(serde_json::json!({ "error": error }))).into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn integration_job(state: SharedState, AxPath(id): AxPath<u64>) -> Response {
+    let (reply, result) = mpsc::channel();
+    if state.cmd_tx.send(Command::IntegrationJob { id, reply }).is_err() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    match tokio::task::spawn_blocking(move || result.recv()).await {
+        Ok(Ok(Some(job))) => Json(job).into_response(),
+        Ok(Ok(None)) => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
 
 async fn get_state(state: SharedState) -> Json<State> {
     Json(latest(&state))

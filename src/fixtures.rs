@@ -75,6 +75,7 @@ pub fn job(app: &mut App, extension: &str, url: &str, status: Status) -> u64 {
     app.jobs.push(Job {
         id,
         url: url.into(),
+        integration_url: None,
         lookup_file: None,
         service: services::detect(&host),
         picks: extension.manifest.options.iter().map(|o| o.default_index()).collect(),

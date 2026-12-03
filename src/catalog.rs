@@ -3,7 +3,7 @@
 use crate::{app::{App, Msg, Page}, extensions::{self, Fill}, library, protocol, runner::{self, JobEvent, JobHandle}, store::Installed};
 use reqwest::{Url, blocking::Client};
 use rune::{Image, TextEdit};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::{Arc, LazyLock}, time::Duration};
 
 pub const MISSING_CATALOG_EXTENSION: &str = "No catalog extension found for this link. Install a compatible extension.";
@@ -23,7 +23,7 @@ static ARTWORK_CLIENT: LazyLock<Option<Client>> = LazyLock::new(|| {
 
 use crate::track_links;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Track,
@@ -52,7 +52,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Item {
     pub kind: Kind,
     pub title: String,
@@ -62,7 +62,7 @@ pub struct Item {
     pub artwork: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ResultPage {
     pub title: String,
     #[serde(default)]
@@ -74,7 +74,7 @@ pub struct ResultPage {
     pub sections: Vec<FeedSection>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FeedSection {
     pub title: String,
     pub urls: Vec<String>,
@@ -226,7 +226,7 @@ fn valid_url(value: &str) -> Option<Url> {
 }
 
 /// Parses one `@flacora {"event":"catalog",...}` line into a page, or the extension's error text.
-fn parse_catalog_line(line: &str) -> Result<ResultPage, Option<String>> {
+pub fn parse_catalog_line(line: &str) -> Result<ResultPage, Option<String>> {
     if let Some(json) = line.strip_prefix(protocol::PREFIX)
         && let Ok(mut data) = serde_json::from_str::<serde_json::Value>(json)
         && data["event"] == "catalog"
@@ -662,7 +662,7 @@ impl App {
         } else {
             self.catalog.pending = Some(pending);
         }
-        let spec = runner::Spec { program, args, env, cwd, browser_root: None };
+        let spec = runner::Spec { program, args, env, cwd, browser_root: installed.manifest.browser.then(|| self.paths.root.clone()) };
         std::thread::spawn(move || {
             let timed = process.clone();
             let timeout_send = send.clone();

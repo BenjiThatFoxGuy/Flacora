@@ -2,6 +2,7 @@
 
 mod api;
 mod engine;
+mod integration;
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};

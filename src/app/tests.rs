@@ -63,6 +63,54 @@ fn builtin_soundcloud_routes_only_to_tracks_and_share_links() {
 }
 
 #[test]
+fn integration_enqueue_does_not_change_the_web_draft_or_catalog() {
+    let mut app = fixtures::app();
+    app.url = TextEdit::new("https://tidal.com/track/original");
+    app.catalog.input = TextEdit::new("keep this search");
+    let id = app.enqueue_integration("https://tidal.com/track/441821360").unwrap();
+    assert_eq!(app.jobs.iter().find(|job| job.id == id).unwrap().url, "https://tidal.com/track/441821360");
+    assert_eq!(app.url.text, "https://tidal.com/track/original");
+    assert_eq!(app.catalog.input.text, "keep this search");
+    assert!(app.enqueue_integration("https://tidal.com/album/1").is_err());
+    assert!(app.enqueue_integration("https://example.org/track/1").is_err());
+}
+
+#[test]
+fn repeated_integration_ensure_joins_the_same_job_even_after_resolution() {
+    let mut app = fixtures::app();
+    let url = "https://open.spotify.com/track/1CPZ5BxNNd0n0nF4Orb9JS";
+    let id = app.ensure_integration(url).unwrap();
+    app.jobs[0].url = "https://tidal.com/track/123".into();
+    assert_eq!(app.ensure_integration(url), Ok(id));
+    assert_eq!(app.jobs.len(), 1);
+    assert_eq!(app.jobs[0].integration_url.as_deref(), Some(url));
+}
+
+#[test]
+fn failed_integration_ensure_reuses_job_without_automatic_retry() {
+    let mut app = fixtures::app();
+    let url = "https://tidal.com/track/441821360";
+    let id = app.ensure_integration(url).unwrap();
+    app.jobs[0].status = Status::Failed("unavailable".into());
+    assert_eq!(app.ensure_integration(url), Ok(id));
+    assert_eq!(app.jobs[0].status, Status::Failed("unavailable".into()));
+}
+
+#[test]
+fn integration_resolver_chooses_an_installed_downloader_without_web_prompt() {
+    let mut app = fixtures::app();
+    let id = app.ensure_integration("https://open.spotify.com/track/1CPZ5BxNNd0n0nF4Orb9JS").unwrap();
+    let job = app.jobs.iter_mut().find(|job| job.id == id).unwrap();
+    job.status = Status::Running;
+    job.handle = Some(JobHandle::detached());
+    app.job_event(id, JobEvent::Line(r#"@flacora {"event":"links","links":{"Tidal":"https://tidal.com/track/441821360"}}"#.into()));
+    app.job_event(id, JobEvent::Exit(Ok(0)));
+    assert_eq!(app.jobs[0].status, Status::Queued);
+    assert_eq!(app.jobs[0].url, "https://tidal.com/track/441821360");
+    assert_eq!(app.jobs[0].integration_url.as_deref(), Some("https://open.spotify.com/track/1CPZ5BxNNd0n0nF4Orb9JS"));
+}
+
+#[test]
 fn several_links_queue_in_order_and_unhandled_ones_are_reported() {
     let mut app = fixtures::app();
     app.url = TextEdit::new(

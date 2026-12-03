@@ -80,6 +80,8 @@ impl Source {
 pub struct Job {
     pub id: u64,
     pub url: String,
+    /// Original integration identity, preserved when a resolver replaces `url`.
+    pub integration_url: Option<String>,
     /// A downloaded FLAC passed to a lyrics or metadata extension.
     pub lookup_file: Option<PathBuf>,
     pub service: Option<&'static Service>,
@@ -134,6 +136,7 @@ impl Job {
         Self {
             id,
             url,
+            integration_url: None,
             service,
             source,
             picks,
@@ -444,6 +447,52 @@ impl App {
             self.warn(format!("No installed extension handles {}.", unsupported.join(", ")));
         }
         self.pump();
+    }
+
+    /// Enqueue one integration track without touching the UI draft, picks or catalog.
+    pub fn enqueue_integration(&mut self, url: &str) -> Result<u64, &'static str> {
+        if self.importing > 0 || !self.loaded {
+            return Err("engine_not_ready");
+        }
+        if crate::catalog::is_catalog_url(url) {
+            return Err("collection_not_supported");
+        }
+        let parsed = reqwest::Url::parse(url).map_err(|_| "invalid_url")?;
+        if parsed.scheme() != "https" || parsed.port().is_some() || !parsed.username().is_empty()
+            || parsed.password().is_some() || url.chars().any(char::is_whitespace) {
+            return Err("invalid_url");
+        }
+        let host = extensions::url_host(url).ok_or("invalid_url")?;
+        let (source, picks) = if let Some(extension) = self.selected_for(&host).or_else(|| self.resolver_for(&host)) {
+            let picks = extension.manifest.options.iter().map(|option| self.pick_index(&extension.manifest.id, option)).collect();
+            (Source::Extension(extension.clone()), picks)
+        } else if let Some(provider) = self.builtin_for(url) {
+            (Source::Builtin(provider), Vec::new())
+        } else {
+            return Err("unsupported_url");
+        };
+        let id = self.next_job;
+        self.next_job += 1;
+        let service = match &source {
+            Source::Builtin(Provider::SoundCloud) => Some(&services::SOUNDCLOUD),
+            Source::Extension(_) => services::detect(&host),
+        };
+        let job = Job::queued(id, url.to_owned(), service, source, picks, &self.settings);
+        self.jobs.push(job);
+        self.pump();
+        Ok(id)
+    }
+
+    /// Serialize join/creation on the engine thread; never tie the job to a request lifetime.
+    pub fn ensure_integration(&mut self, url: &str) -> Result<u64, &'static str> {
+        if let Some(job) = self.jobs.iter().find(|job| job.integration_url.as_deref() == Some(url)) {
+            return Ok(job.id);
+        }
+        let id = self.enqueue_integration(url)?;
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.id == id) {
+            job.integration_url = Some(url.to_owned());
+        }
+        Ok(id)
     }
 
     pub fn enqueue_lookup(&mut self, index: usize, extension_id: &str) {
@@ -876,6 +925,15 @@ impl App {
         }
         job.choices = choices.into_iter().map(|(_, _, c)| c).collect();
         job.status = Status::Choosing;
+        if job.integration_url.is_some() {
+            // Integration callers have no UI choice dialog. The established rank order
+            // chooses a downloadable route; the original identity stays on the job.
+            let picked = job.choices[0].clone();
+            if let Some(downloader) = self.installed.iter().find(|installed| installed.manifest.id == picked.downloader).cloned() {
+                self.queue_resolved_job(index, picked.service, picked.url, downloader);
+            }
+            return;
+        }
         if self.importing == 0 {
             self.apply_batch_service(index);
         }

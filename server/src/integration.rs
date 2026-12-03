@@ -28,21 +28,20 @@ pub struct IntegrationJob {
     pub url: String,
     pub status: &'static str,
     pub error: Option<String>,
-    /// UTF-8 path relative to the job's output root; null until a validated file exists.
+    /// Absolute container path to the completed audio file; null until validated.
     pub file: Option<String>,
 }
 
-/// Return only a still-existing regular audio file within the output captured by this job.
+/// Return the absolute path of a still-existing audio file completed by this job.
+/// The path is container-absolute so it survives output-directory changes: once a
+/// download finishes, its location is fixed regardless of future settings.
 fn completed_file(job: &Job) -> Option<String> {
     if job.status != Status::Done || job.source.kind() != extensions::Kind::Downloader {
         return None;
     }
-    let root = job.output.canonicalize().ok()?;
     job.saved.iter().filter(|file| flacora::library::is_audio_file(file)).find_map(|file| {
         let path = PathBuf::from(file.as_str()).canonicalize().ok()?;
-        if !path.is_file() { return None; }
-        let relative = path.strip_prefix(&root).ok()?;
-        (!relative.as_os_str().is_empty()).then(|| relative.to_str().map(str::to_owned)).flatten()
+        path.is_file().then(|| path.to_str().map(str::to_owned)).flatten()
     })
 }
 
@@ -156,7 +155,7 @@ mod tests {
     use flacora::fixtures;
 
     #[test]
-    fn only_completed_audio_inside_output_is_exposed() {
+    fn only_completed_audio_is_exposed_as_absolute_path() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let mut app = fixtures::app();
@@ -167,12 +166,21 @@ mod tests {
         std::fs::create_dir_all(audio.parent().unwrap()).unwrap();
         std::fs::write(&audio, b"sample").unwrap();
         job.saved = vec![audio.to_string_lossy().into_owned()];
+        // Not done yet - no file exposed
         assert!(completed_file(job).is_none());
         job.status = Status::Done;
-        assert_eq!(completed_file(job).as_deref(), Some("Artist/Track.flac"));
-        job.saved = vec![outside.path().join("other.flac").to_string_lossy().into_owned()];
-        std::fs::write(&job.saved[0], b"sample").unwrap();
-        assert!(completed_file(job).is_none());
+        // Returns absolute path, not relative
+        let result = completed_file(job);
+        assert!(result.is_some());
+        let abs = result.unwrap();
+        assert!(abs.starts_with('/'), "must be absolute: {abs}");
+        assert!(abs.ends_with("Artist/Track.flac"));
+        // File outside the output root is still returned (absolute path, no containment check)
+        let outside_audio = outside.path().join("other.flac");
+        std::fs::write(&outside_audio, b"sample").unwrap();
+        job.saved = vec![outside_audio.to_string_lossy().into_owned()];
+        assert!(completed_file(job).is_some());
+        // Deleted file returns nothing
         job.saved = vec![audio.to_string_lossy().into_owned()];
         std::fs::remove_file(audio).unwrap();
         assert!(completed_file(job).is_none());

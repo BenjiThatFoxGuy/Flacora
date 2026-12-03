@@ -54,9 +54,10 @@ provider prose, not separately parsed artist/album metadata.
   Resolver choices use the existing downloader priority automatically.
 - `GET /api/integration/jobs/{id}` — poll that job in the same shape. Only
   `status: "done"` with a non-null `file` may be served. `file` is a validated,
-  existing audio file path relative to the output root captured by that job.
-  Flacora does not provide a direct streaming endpoint here; serve it from the
-  shared mount and check containment on the consumer side too.
+  absolute container path to the existing audio file. Changing the default
+  download directory does not change paths returned for completed jobs.
+  Flacora does not provide a direct streaming endpoint here; mount the shared
+  volume at the same path in both containers and validate containment before serving.
 
 Downloads continue if the HTTP connection closes. Failed/cancelled jobs are
 not automatically retried. The idempotency record is in-memory: restarting

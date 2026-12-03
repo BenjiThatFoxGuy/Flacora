@@ -361,7 +361,7 @@ def run(image):
             return False
         print("ok: independent catalog search and lookup")
 
-        # Two callers join the same engine job; polling returns only a placed relative file.
+        # Two callers join the same job and get its absolute container path after placement.
         track_url = f"https://{SERVICE}/track/integration"
         with ThreadPoolExecutor(max_workers=2) as pool:
             requests = [pool.submit(post_json_result, f"{base}/api/integration/downloads/ensure",
@@ -374,12 +374,12 @@ def run(image):
             job = get_json(f"{base}/api/integration/jobs/{first['id']}")[1]
             return job if job["status"] in ("done", "failed", "cancelled") else None
         completed = wait_for("integration file is placed", integration_done)
-        if not completed or completed["status"] != "done" or not completed["file"] \
-                or os.path.isabs(completed["file"]) or ".flacora-" in completed["file"] \
-                or not os.path.isfile(os.path.join(output, completed["file"])):
+        if not completed or completed["status"] != "done" \
+                or completed["file"] != "/output/synthetic.flac" \
+                or not os.path.isfile(os.path.join(output, "synthetic.flac")):
             print(f"FAIL: integration completed without a validated shared file: {completed}")
             return False
-        print("ok: ensure joins and returns placed library-relative file")
+        print("ok: ensure joins and returns the absolute path to the placed file")
 
         before = len(get_json(state_url)[1]["jobs"])
         post_json(f"{base}/api/catalog/submit", {"input": "synthetic"})

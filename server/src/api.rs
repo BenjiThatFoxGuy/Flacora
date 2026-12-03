@@ -136,7 +136,38 @@ struct EnqueueRequest {
     options: Vec<PickRequest>,
 }
 
+#[cfg(test)]
+#[test]
+fn enqueue_validation_rejects_invalid_links_without_blocking_catalog_browsing() {
+    let track = "https://open.spotify.com/track/1CPZ5BxNNd0n0nF4Orb9JS";
+    let playlist = "https://open.spotify.com/playlist/37i9dQZEVXbNG2KDcFcKOF";
+    assert!(validate_enqueue_links(&[track.into()]).is_ok());
+    assert!(validate_enqueue_links(&[playlist.into()]).is_ok());
+    assert!(validate_enqueue_links(&[track.into(), track.into()]).is_ok());
+    assert!(validate_enqueue_links(&[track.into(), playlist.into()]).is_err());
+    assert!(validate_enqueue_links(&["bad link".into()]).is_err());
+}
+
+fn validate_enqueue_links(urls: &[String]) -> Result<(), &'static str> {
+    let links: Vec<_> = urls.iter().flat_map(|line| line.split_whitespace()).collect();
+    if links.is_empty() {
+        return Err("Paste at least one music link.");
+    }
+    if links.len() > 1 && links.iter().any(|link| flacora::catalog::is_catalog_url(link)) {
+        return Err("Open an album, artist, or playlist link on its own to choose tracks.");
+    }
+    for link in links {
+        if flacora::extensions::url_host(link).is_none() {
+            return Err("Use complete track URLs, such as https://open.spotify.com/track/…");
+        }
+    }
+    Ok(())
+}
+
 async fn post_enqueue(state: SharedState, Json(request): Json<EnqueueRequest>) -> Response {
+    if let Err(error) = validate_enqueue_links(&request.urls) {
+        return (StatusCode::UNPROCESSABLE_ENTITY, error).into_response();
+    }
     let options = request
         .options
         .into_iter()

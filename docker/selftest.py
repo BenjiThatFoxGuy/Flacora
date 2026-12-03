@@ -260,6 +260,22 @@ def run(image):
                 return False
         print("ok: web UI assets served")
 
+        invalid = urllib.request.Request(
+            f"{base}/api/enqueue",
+            data=json.dumps({"urls": ["bad link"]}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            urllib.request.urlopen(invalid, timeout=5)
+            print("FAIL: invalid link was accepted")
+            return False
+        except urllib.error.HTTPError as error:
+            if error.code != 422 or "Use complete track URLs" not in error.read().decode():
+                print(f"FAIL: invalid link returned {error.code} instead of 422 with guidance")
+                return False
+        print("ok: invalid link rejected with actionable error")
+
         package = os.path.join(root, "synthetic.fext")
         build_package(package, MANIFEST, {"dl.sh": SCRIPT})
         subprocess.run(

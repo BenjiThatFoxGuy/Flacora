@@ -4,6 +4,7 @@ let state = null;
 let page = 'downloads';
 const ui = {
   urls: '',
+  enqueueError: '',
   extension: 'auto',
   openLogs: new Set(),
   filePath: '',
@@ -151,6 +152,7 @@ function renderDownloads() {
         <h2>Add download</h2>
         <label>Paste one or more links</label>
         <textarea id="urls" placeholder="https://tidal.com/track/...">${esc(ui.urls)}</textarea>
+        <p id="enqueue-error" role="alert" style="color:var(--bad)" ${ui.enqueueError ? '' : 'hidden'}>${esc(ui.enqueueError)}</p>
         ${candidates.length ? `<label>Downloader</label>
         <select id="extension">
           <option value="auto" ${ui.extension === 'auto' ? 'selected' : ''}>Automatic</option>
@@ -173,7 +175,11 @@ function renderDownloads() {
       </div>
     </div>`;
 
-  document.getElementById('urls').addEventListener('input', (event) => { ui.urls = event.target.value; });
+  document.getElementById('urls').addEventListener('input', (event) => {
+    ui.urls = event.target.value;
+    ui.enqueueError = '';
+    document.getElementById('enqueue-error').hidden = true;
+  });
   document.getElementById('enqueue').addEventListener('click', enqueue);
   const extensionSelect = document.getElementById('extension');
   if (extensionSelect) extensionSelect.addEventListener('change', (event) => { ui.extension = event.target.value; renderDownloads(); });
@@ -208,15 +214,34 @@ async function enqueue() {
       if (index >= 0) options.push({ extension: selected.id, option: select.dataset.option, index });
     }
   }
-  await post('/api/enqueue', { urls, options });
-  ui.urls = '';
-  await refresh();
-  // A pasted album / artist / playlist link opens the catalog instead of the queue.
-  const catalog = state.catalog ?? {};
-  if (catalog.busy || catalog.title || catalog.error) {
-    page = 'catalog';
-    for (const tab of tabs.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.page === 'catalog');
-    render();
+  const draft = ui.urls;
+  try {
+    for (const link of urls) {
+      let parsed;
+      try { parsed = new URL(link); } catch { /* reported below */ }
+      if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname.includes('.')
+        || parsed.username || parsed.password) {
+        throw new Error('Use complete track URLs');
+      }
+    }
+    await post('/api/enqueue', { urls, options });
+    if (ui.urls === draft) ui.urls = '';
+    ui.enqueueError = '';
+    await refresh();
+    // A pasted album / artist / playlist link opens the catalog instead of the queue.
+    const catalog = state.catalog ?? {};
+    if (catalog.busy || catalog.title || catalog.error) {
+      page = 'catalog';
+      for (const tab of tabs.querySelectorAll('button')) tab.classList.toggle('active', tab.dataset.page === 'catalog');
+      render();
+    }
+  } catch (error) {
+    ui.enqueueError = error.message;
+    const alert = document.getElementById('enqueue-error');
+    if (alert) {
+      alert.textContent = ui.enqueueError;
+      alert.hidden = false;
+    }
   }
 }
 

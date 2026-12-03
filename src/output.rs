@@ -215,11 +215,18 @@ impl Layout {
     }
 }
 
-/// A per-job folder on the output filesystem. Dropping it removes partial files.
+/// Keep partial downloads and post-processing off the library filesystem.
 pub(crate) fn stage_download(output: &Path) -> io::Result<TempDir> {
-    let output = std::path::absolute(output)?;
-    fs::create_dir_all(&output)?;
-    tempfile::Builder::new().prefix(".flacora-").tempdir_in(output)
+    fs::create_dir_all(output)?;
+    let output = output.canonicalize()?;
+    let workspace = std::path::absolute(std::env::temp_dir())?;
+    if workspace.canonicalize()?.starts_with(&output) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The system temp directory must be outside the download folder",
+        ));
+    }
+    tempfile::Builder::new().prefix("flacora-download-").tempdir_in(workspace)
 }
 
 fn subfolder(parent: &Path, name: &str, base: &Path) -> io::Result<PathBuf> {
@@ -337,18 +344,16 @@ fn available_stem(
 }
 
 fn copy_file(source: &Path, target: &Path) -> io::Result<()> {
-    // A hard link is instant, but plenty of filesystems refuse links with EPERM
-    // (rclone/FUSE mounts, 9p, some NAS targets). Fall back to writing the
-    // destination directly: create + write works everywhere, where the
-    // link-then-rename dance `tempfile` uses does not.
-    match fs::hard_link(source, target) {
-        Ok(()) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
-        Err(_) => {}
-    }
+    // Only create and write the final file on the mount. Avoid links and
+    // renames, and never truncate a file that appeared after name selection.
     let mut input = fs::File::open(source)?;
-    let mut output = fs::File::create(target)?;
-    io::copy(&mut input, &mut output)?;
+    let mut output = fs::File::create_new(target)?;
+    let result = io::copy(&mut input, &mut output);
+    drop(output);
+    if let Err(error) = result {
+        let _ = fs::remove_file(target);
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -368,6 +373,8 @@ mod tests {
         fs::write(destination.join("Golden.flac"), b"original").unwrap();
         fs::write(destination.join("Golden (2).lrc"), b"existing lyrics").unwrap();
         let stage = layout.staging(root.path()).unwrap().unwrap();
+        let workspace = stage.path().canonicalize().unwrap();
+        assert!(!workspace.starts_with(root.path().canonicalize().unwrap()));
         fs::write(stage.path().join("track.flac"), b"new FLAC").unwrap();
         fs::write(stage.path().join("track.lrc"), b"new lyrics").unwrap();
         let names = TrackNames {

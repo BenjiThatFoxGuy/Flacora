@@ -4,7 +4,7 @@
 Exercises the real pipeline against a synthetic extension package:
 web UI serving, package install (unpack + manifest + exec bit), link parsing,
 job spawn with the filled argument contract, the `@flacora` protocol, saved
-file containment, and the staging -> /output placement.
+file containment, and placement from local staging to /output.
 
 Usage: selftest.py <image>
 """
@@ -57,6 +57,7 @@ CATALOG_MANIFEST = {
 # Mirrors what a real downloader prints so Flacora records the file as saved.
 SCRIPT = """#!/bin/sh
 # dl.sh <url> --output <dir>
+url="$1"
 out=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -68,6 +69,12 @@ if [ -z "$out" ]; then
     echo "no output directory given" >&2
     exit 3
 fi
+case "$url:$out" in
+    */track/1:/output|*/track/1:/output/*)
+        echo "download workspace was created inside the library mount: $out" >&2
+        exit 4
+        ;;
+esac
 mkdir -p "$out"
 target="$out/synthetic.flac"
 printf 'fake flac\\n' > "$target"
@@ -301,6 +308,11 @@ def run(image):
         if not wait_for("extension package installs", extension_installed):
             return False
 
+        # Exercise a non-default layout, which needs a private workspace for tagging
+        # and naming. The fixture rejects any workspace on the mounted library.
+        post_json(f"{base}/api/settings/layout", {"filename": "extension-default", "folders": "artist"})
+        if not wait_for("artist folders enabled", lambda: get_json(state_url)[1]["settings"]["folders"] == "artist"):
+            return False
         status = post_json(f"{base}/api/enqueue", {"urls": [f"https://{SERVICE}/track/1"]})
         if status not in (200, 204):
             print(f"FAIL: enqueue rejected ({status})")
@@ -316,13 +328,18 @@ def run(image):
         finished = wait_for("queued job runs to completion", job_finished)
         if finished != "done":
             print(f"FAIL: job ended as {finished!r}")
+            print("\n".join(get_json(state_url)[1]["jobs"][0].get("log", [])[-12:]))
             return False
 
-        placed = [name_ for name_ in os.listdir(output) if os.path.isfile(os.path.join(output, name_))]
-        if "synthetic.flac" not in placed:
-            print(f"FAIL: download not placed in /output (found {placed})")
+        placed = os.path.join(output, "Unknown Artist", "synthetic.flac")
+        if not os.path.isfile(placed):
+            print(f"FAIL: finished download not placed at {placed}")
             return False
-        print("ok: downloaded file placed in /output")
+        print("ok: download used local staging and published to the configured layout")
+
+        post_json(f"{base}/api/settings/layout", {"filename": "extension-default", "folders": "single"})
+        if not wait_for("single folder restored", lambda: get_json(state_url)[1]["settings"]["folders"] == "single"):
+            return False
 
         # A second link must queue behind the first rather than being dropped.
         post_json(f"{base}/api/enqueue", {"urls": [f"https://{SERVICE}/track/2"]})

@@ -25,6 +25,10 @@ Then open <http://localhost:8080>.
 
 - `/config` holds settings, history, installed extensions and their data.
 - `/output` holds downloads. New configurations default to `/output`.
+- Built-in downloads and custom layouts use a per-job workspace in the system
+  temp directory (normally `/tmp` in Docker). Keep it on local storage, outside
+  the music mount. Flacora copies finished files to their final paths; it does
+  not create staging directories or use hard links or renames on the mount.
 - Both mounts are created if missing and chowned to the in-container `flacora`
   user (uid 1000) on startup.
 - To share a library with Navidrome, mount the same host folder as Flacora's

@@ -70,7 +70,7 @@ impl Provider {
             "--parse-metadata", "%(release_date>%Y-%m-%d,upload_date>%Y-%m-%d|)s:(?P<meta_date>.*)",
             // Share or private-token URLs belong in the queue, not inside the media file.
             "--parse-metadata", "%(webpage_url|)s:(?P<meta_comment>)(?P<meta_purl>).*",
-            // Use only relative filenames. The runner sets the working directory to the staging folder.
+            // Use relative filenames inside the runner's local download workspace.
             "--output", "%(track,title,id).130B [%(id)s].%(ext)s",
             "--windows-filenames",
             "--output-na-placeholder", "null",
